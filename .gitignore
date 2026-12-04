@@ -1,0 +1,7 @@
+.venv/
+.drivers/
+__pycache__/
+backups/
+logs/
+DRV-1.6.3.bin
+*.partial
