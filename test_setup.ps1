@@ -50,9 +50,9 @@ try {
     Assert-Equal (Test-Path 'ZTest:\debugprobe_on_pico.uf2') $false
 
     Set-Content -LiteralPath 'ZTest:\fixture' -Value 'test image' -NoNewline -Encoding ASCII
-    $probeHash = (Get-FileHash 'ZTest:\fixture').Hash
+    $probeHash = (Get-FileHash (Join-Path $temp 'fixture')).Hash
     Install-ProbeFirmware 'ZTest:\'
-    Assert-Equal (Get-FileHash 'ZTest:\debugprobe_on_pico.uf2').Hash $probeHash
+    Assert-Equal (Get-FileHash (Join-Path $temp 'debugprobe_on_pico.uf2')).Hash $probeHash
     # Exercise the real Start-G30 decision path with simulated native exit codes,
     # including a PC with no attached USB device.
     $script:steps = @()
@@ -84,6 +84,7 @@ try {
     $script:failOn = 'inspect_g30.py'
     Assert-Stopped { Start-G30 } 'Controller tool stopped'
     Write-Host 'Pico discovery, confirmation, digest, copy and launcher ordering/error tests passed.'
+    $global:LASTEXITCODE = 0
 } finally {
     Remove-PSDrive ZTest
     Remove-Item -LiteralPath $temp -Force -Recurse
