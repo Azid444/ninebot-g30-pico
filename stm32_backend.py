@@ -59,7 +59,7 @@ def _get_flm():
     return data
 
 
-def _make_flash(target):
+def build_flash_driver(target):
     from pyocd.core.memory_map import FlashRegion, RamRegion
     from pyocd.flash.flash import Flash
     from pyocd.target.pack.flash_algo import PackFlashAlgo
@@ -113,7 +113,7 @@ class STM32Backend:
         if target.read32(FLASH_CR) != LOCK:
             raise RuntimeError("Unexpected FLASH_CR state. Power-cycle the isolated board and retry.")
         if self.flash is None:
-            self.flash = _make_flash(target)
+            self.flash = build_flash_driver(target)
 
     def write_page(self, address, data):
         if address % PAGE or not APP_START <= address < APP_END or len(data) != PAGE:

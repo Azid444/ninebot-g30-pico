@@ -1,0 +1,33 @@
+name: Windows host and recovery checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Check Windows launcher and pinned downloads
+        shell: cmd
+        run: |
+          python -m venv .venv
+          if errorlevel 1 exit /b 1
+          call run.cmd --check
+      - name: Test PowerShell bootstrap and USB discovery
+        shell: powershell
+        run: .\test_setup.ps1
+      - name: Test installation and recovery
+        shell: powershell
+        run: |
+          $env:G30_TEST_IMAGE = (Resolve-Path 'DRV-1.6.3.bin').Path
+          .\.venv\Scripts\python.exe -m unittest discover
+      - name: Execute the flash algorithm on an emulated core
+        shell: powershell
+        run: |
+          .\.venv\Scripts\python.exe -m pip install --only-binary=:all: unicorn==2.1.4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe -m tests.emulate

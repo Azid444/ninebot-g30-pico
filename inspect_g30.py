@@ -1,10 +1,12 @@
 """Windows entry point for the Pico G30 bench programmer."""
+import argparse
 import contextlib
 import json
 import logging
 import sys
 import tempfile
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -126,7 +128,7 @@ def run(target, directory):
         raise IOError('Controller did not halt.')
     if action != 'r':
         folder = directory / uid / stamp()
-        original = workflow.prepare(folder, target, uid)
+        original = workflow.prepare(folder, target, uid, validate_vectors=action == 'd')
         if action == 'b':
             print('Backup complete. Power down the isolated controller.')
             return
@@ -162,25 +164,48 @@ class Transcript:
         self.log.flush()
 
 
-def main():
-    from pyocd.core.helpers import ConnectHelper
+def pico_probe():
+    from pyocd.probe.cmsis_dap_probe import CMSISDAPProbe
+    from pyocd.probe.pydapaccess import DAPAccess
+    # Windows may report the composite parent before its WinUSB interface is ready.
+    deadline = time.monotonic() + 8
+    while True:
+        links = [link for link in DAPAccess.get_connected_devices() if link.vidpid == (0x2e8a, 0x000c)]
+        if links or time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    if len(links) != 1:
+        raise IOError(f'Expected one Raspberry Pi CMSIS-DAP probe, found {len(links)}. '
+                      'Check the data cable, Debugprobe setup and WinUSB driver.')
+    return CMSISDAPProbe(links[0])
+
+
+def main(probe_only=False):
     from pyocd.core.session import Session
-    probes = ConnectHelper.get_all_connected_probes(blocking=False)
-    if len(probes) != 1:
-        raise IOError(f'Expected exactly one USB debug probe, found {len(probes)}. Check the data cable.')
-    print(f'Probe: {probes[0].description}')
+    from pyocd.probe.debug_probe import DebugProbe
+    probe = pico_probe()
+    print(f'Probe: {probe.description}')
     with tempfile.TemporaryDirectory() as project:
         options = dict(target_override='cortex_m', connect_mode='attach', auto_unlock=False,
                        frequency=100000, resume_on_disconnect=False, no_config=True, project_dir=project)
         previous_dir = Path.cwd()
         try:
-            with Session(probes[0], options=options) as session:
-                run(session.target, ROOT / 'backups')
+            with Session(probe, auto_open=False, options=options) as session:
+                session.open(init_board=not probe_only)
+                if probe_only:
+                    if DebugProbe.Protocol.SWD not in probe.supported_wire_protocols:
+                        raise IOError('Connected probe does not advertise SWD.')
+                    print('Pico USB and CMSIS-DAP SWD capability verified. Controller connection is next.')
+                else:
+                    run(session.target, ROOT / 'backups')
         finally:
             os.chdir(previous_dir)
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--probe-only', action='store_true', help='Check only the Pico USB transport')
+    args = parser.parse_args()
     logs = ROOT / 'logs'
     logs.mkdir(exist_ok=True)
     log = logs / (stamp() + '.txt')
@@ -188,9 +213,12 @@ if __name__ == '__main__':
     with log.open('a', encoding='utf-8') as output, contextlib.redirect_stdout(Transcript(sys.stdout, output)):
         logging.basicConfig(stream=sys.stdout, level=logging.WARNING)
         try:
-            main()
+            main(args.probe_only)
         except (Exception, KeyboardInterrupt) as exc:
             print(f'Stopped: {type(exc).__name__}: {exc}')
+            if args.probe_only:
+                print('Check the Pico USB connection. Leave the controller disconnected for this check.')
+                sys.exit(1)
             print('Power down the isolated bench before disconnecting. If writing had begun, '
                   'leave the motor disconnected and run again with r to restore the saved application.')
             sys.exit(1)

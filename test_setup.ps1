@@ -36,6 +36,7 @@ try {
 
     $script:volumes = @([PSCustomObject]@{FileSystemLabel='RPI-RP2'; DriveLetter='ZTest'})
     Assert-Stopped { Get-ProbeState } 'Multiple'
+    Assert-Equal (Get-ProbeState -WaitForRestart) RESTARTING
     $script:probes = @()
     Set-Content -LiteralPath 'ZTest:\INFO_UF2.TXT' -Value 'Board-ID: RPI-RP2350'
     Assert-Stopped { Get-ProbeState } 'identity'
@@ -52,7 +53,37 @@ try {
     $probeHash = (Get-FileHash 'ZTest:\fixture').Hash
     Install-ProbeFirmware 'ZTest:\'
     Assert-Equal (Get-FileHash 'ZTest:\debugprobe_on_pico.uf2').Hash $probeHash
-    Write-Host 'Pico discovery, ambiguity, board ID, confirmation, digest and copy tests passed.'
+    # Exercise the real Start-G30 decision path with simulated native exit codes,
+    # including a PC with no attached USB device.
+    $script:steps = @()
+    $script:failOn = ''
+    function Initialize-Python { 'Invoke-FakePython' }
+    function Initialize-Probe { $script:steps += 'usb' }
+    function Invoke-FakePython {
+        $step = [IO.Path]::GetFileName($args[0])
+        if ($args.Count -gt 1) { $step += ' ' + $args[1] }
+        $script:steps += $step
+        $global:LASTEXITCODE = [int]($step -ceq $script:failOn)
+    }
+
+    Start-G30 -CheckOnly
+    Assert-Equal ($script:steps -join ',') 'preflight.py'
+    $script:steps = @()
+    $script:failOn = 'preflight.py --allow-recovery'
+    Assert-Stopped { Start-G30 } 'PC preflight stopped'
+    Assert-Equal ($script:steps -join ',') 'preflight.py --allow-recovery'
+    $script:steps = @()
+    $script:failOn = 'inspect_g30.py --probe-only'
+    Assert-Stopped { Start-G30 } 'USB programmer check failed'
+    Assert-Equal ($script:steps -join ',') 'preflight.py --allow-recovery,usb,inspect_g30.py --probe-only'
+    $script:steps = @()
+    $script:failOn = ''
+    Start-G30
+    Assert-Equal ($script:steps -join ',') 'preflight.py --allow-recovery,usb,inspect_g30.py --probe-only,inspect_g30.py'
+    $script:steps = @()
+    $script:failOn = 'inspect_g30.py'
+    Assert-Stopped { Start-G30 } 'Controller tool stopped'
+    Write-Host 'Pico discovery, confirmation, digest, copy and launcher ordering/error tests passed.'
 } finally {
     Remove-PSDrive ZTest
     Remove-Item -LiteralPath $temp -Force -Recurse

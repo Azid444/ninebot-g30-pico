@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 import io
+import json
 import os
 import struct
 import tempfile
@@ -99,6 +100,81 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaises(IOError):
                 w.prepare(self.folder.parent / 'mismatch', self.bench, 'unit')
         self.assertFalse((self.folder.parent / 'mismatch' / 'job.json').exists())
+
+    def test_recovery_can_itself_be_interrupted(self):
+        self.program(self.fw)
+        self.bench.limit = len(self.bench.calls) + 5
+        with self.assertRaisesRegex(IOError, 'after page erase'):
+            self.program()
+        journal = json.loads((self.folder / 'job.json').read_text())
+        self.assertEqual(journal['status'], 'pending')
+        self.assertEqual(journal['active_page'], self.bench.calls[-1])
+        self.assertEqual(journal['other_pages_sha256'],
+                         w.other_pages_digest(self.bench.memory, self.bench.calls[-1]))
+        self.program()
+        self.assertEqual(self.bench.memory, self.original)
+
+    def test_journal_failure_before_erase(self):
+        with patch.object(w, 'store', side_effect=OSError('volume full')):
+            with self.assertRaisesRegex(OSError, 'volume full'):
+                self.program(self.fw)
+        self.assertEqual(self.bench.calls, [])
+        self.assertEqual(json.loads((self.folder / 'job.json').read_text())['status'], 'backup')
+
+    def test_journal_failure_after_verified_page(self):
+        store = w.store
+        before_next_erase = 0
+
+        def fail_second(path, contents):
+            nonlocal before_next_erase
+            before_next_erase += 1
+            if before_next_erase == 2:
+                raise OSError('volume full')
+            store(path, contents)
+
+        with patch.object(w, 'store', side_effect=fail_second), self.assertRaises(OSError):
+            self.program(self.fw)
+        self.assertEqual(len(self.bench.calls), 1)
+        self.program()
+        self.assertEqual(self.bench.memory, self.original)
+
+    def test_unrelated_change_after_install(self):
+        self.program(self.fw)
+        count = len(self.bench.calls)
+        for offset in (w.START + 256, w.END - 1):
+            self.bench.memory[offset] ^= 1
+            with self.assertRaisesRegex(ValueError, 'application changed'):
+                self.program()
+            self.bench.memory[offset] ^= 1
+        self.assertEqual(len(self.bench.calls), count)
+
+    def test_unrelated_change_after_interruption(self):
+        self.bench.limit = 5
+        with self.assertRaises(IOError):
+            self.program(self.fw)
+        count = len(self.bench.calls)
+        self.bench.memory[w.START + 32] ^= 1
+        with self.assertRaisesRegex(ValueError, 'outside the interrupted page'):
+            self.program()
+        self.assertEqual(len(self.bench.calls), count)
+
+    def test_offline_legacy_pending_record(self):
+        self.bench.limit = 3
+        with self.assertRaises(IOError):
+            self.program(self.fw)
+        w.save_state(self.folder, 'unit', w.sha(self.original), 'pending')
+        with patch.object(w, 'image', side_effect=AssertionError('attempted firmware fetch')):
+            self.program()
+        self.assertEqual(self.bench.memory, self.original)
+
+    def test_read_only_salvage_and_invalid_application(self):
+        self.bench.memory[w.START:w.START + 8] = bytes(8)
+        path = self.folder.parent / 'salvage'
+        w.prepare(path, self.bench, 'unit', validate_vectors=False)
+        self.assertEqual((path / 'flash.bin').read_bytes(), self.bench.memory)
+        with self.assertRaisesRegex(ValueError, 'vector'):
+            w.program(self.bench, self.bench, path, 'unit', self.fw)
+        self.assertEqual(self.bench.calls, [])
 
     def test_motor_filter(self):
         self.assertTrue(inspect_g30.legacy_motor('ANC363509Z12345678'))

@@ -1,5 +1,7 @@
 """Optional integration test. Run from the project root with python -m tests.emulate."""
+import contextlib
 import json
+import os
 import struct
 import tempfile
 from pathlib import Path
@@ -93,16 +95,24 @@ class MockFPEC:
 def main():
     board = MockFPEC()
     board.uc.mem_write(0x1ffff7e8, bytes(range(12)))
-    board.uc.mem_write(b.FLASH_BASE, struct.pack('<II', 0x20001000, b.FLASH_BASE + 0x101))
-    board.uc.mem_write(b.APP_START, struct.pack('<II', 0x20002bc8, b.APP_START + 0x101))
-    initial = bytes(board.read_memory_block8(b.FLASH_BASE, w.SIZE))
+    fixture = os.getenv('G30_TEST_REFERENCE')
+    if fixture:
+        initial = Path(fixture).read_bytes()
+        if len(initial) != w.SIZE or w.sha(initial) != '9235b466a2f7449b8184560dbef9012d7c12b099e4076100a223ef68d204bb68':
+            raise ValueError('Expected the archived G30 esc126_fulldump.bin reference fixture.')
+        board.uc.mem_write(b.FLASH_BASE, initial)
+        fingerprint = contextlib.nullcontext()
+    else:
+        board.uc.mem_write(b.FLASH_BASE, struct.pack('<II', 0x20001000, b.FLASH_BASE + 0x101))
+        board.uc.mem_write(b.APP_START, struct.pack('<II', 0x20002bc8, b.APP_START + 0x101))
+        initial = bytes(board.read_memory_block8(b.FLASH_BASE, w.SIZE))
+        fingerprint = patch.object(cli, 'BOOT_HASH', w.sha(initial[:3104]))
     image = w.image(Path(__file__).resolve().parents[1])
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         jobs = root / 'backups'
         (root / 'DRV-1.6.3.bin').write_bytes(image)
-        # Synthetic starting firmware; exercise the eligibility check with a known test fingerprint.
-        with patch.object(cli, 'ROOT', root), patch.object(cli, 'BOOT_HASH', w.sha(initial[:3104])):
+        with patch.object(cli, 'ROOT', root), fingerprint:
             with patch('builtins.input', side_effect=['d', 'STM32F103CBT6', '9TEST123', 'CANCEL']):
                 cli.run(board, jobs)
             assert not board.erases

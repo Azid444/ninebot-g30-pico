@@ -1,11 +1,15 @@
-# Windows PowerShell 5.1, Windows 11
+# Windows PowerShell 5.1, Windows 11 x64
+param([switch]$CheckOnly)
 $ErrorActionPreference = 'Stop'
 $probeTag = 'debugprobe-v2.3.1'
 $probeHash = '6649ebba11df46cfa6cfa1faec9706bd21303893cf3f1e40067284bd4e3792d4'
 
-function Get-ProbeState {
+function Get-ProbeState([switch]$WaitForRestart) {
     $probes = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match '^USB\\VID_2E8A&PID_000C\\' })
     $drives = @(Get-Volume | Where-Object { $_.FileSystemLabel -eq 'RPI-RP2' -and $_.DriveLetter })
+    # The boot volume can linger in Windows' volume list after the UF2 reboots.
+    # Avoid reading from its disappearing drive while waiting for normal USB.
+    if ($WaitForRestart -and $drives.Count) { return 'RESTARTING' }
     if (($probes.Count + $drives.Count) -gt 1) {
         throw 'Multiple debug probes or RP2040 boot drives detected. Connect only the Pico for this job.'
     }
@@ -50,13 +54,19 @@ function Initialize-Probe {
         $deadline = (Get-Date).AddSeconds(45)
         do {
             Start-Sleep -Seconds 2
-            $state = Get-ProbeState
+            $state = Get-ProbeState -WaitForRestart
         } until ($state -eq 'READY' -or (Get-Date) -ge $deadline)
         if ($state -ne 'READY') {
             throw 'Debug Probe did not enumerate. Unplug the Pico, reconnect normally using a data cable, then run again.'
         }
     }
     Write-Host 'Raspberry Pi Debug Probe detected over USB.'
+}
+
+function Test-Python312([string]$path) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+    & $path -I -c "import sys,sysconfig; sys.exit(sys.version_info[:2] != (3, 12) or sysconfig.get_platform() != 'win-amd64')"
+    return $LASTEXITCODE -eq 0
 }
 
 function Find-Python312 {
@@ -71,41 +81,51 @@ function Find-Python312 {
         }
     }
     foreach ($path in $candidates) {
-        if (Test-Path -LiteralPath $path -PathType Leaf) {
-            & $path -I -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'
-            if ($LASTEXITCODE -eq 0) { return $path }
-        }
+        if (Test-Python312 $path) { return $path }
     }
 }
 
 function Initialize-Python {
     $dir = Join-Path $PSScriptRoot '.venv'
     $venv = Join-Path $dir 'Scripts\python.exe'
-    if (!(Test-Path -LiteralPath $venv)) {
+    if (!(Test-Python312 $venv)) {
         $python = Find-Python312
         if (!$python) {
             if (!(Get-Command winget.exe -ErrorAction SilentlyContinue)) {
                 throw 'Install App Installer from Microsoft Store to enable winget, then run again.'
             }
-            & winget.exe install --id Python.Python.3.12 --exact --scope user --source winget --accept-package-agreements --accept-source-agreements | Out-Host
+            & winget.exe install --id Python.Python.3.12 --exact --architecture x64 --scope user --source winget --accept-package-agreements --accept-source-agreements | Out-Host
             $python = Find-Python312
             if (!$python) { throw 'Could not locate Python after winget. Install Python 3.12 from python.org for the current user and run again.' }
         }
         & $python -I -m venv $dir | Out-Host
         if ($LASTEXITCODE) { throw 'Virtual environment creation failed. Check that the extracted folder is writable.' }
     }
-    & $venv -I -c "from importlib import metadata, util; import sys; sys.exit(0 if util.find_spec('pyocd') and metadata.version('pyocd') == '0.36.0' else 1)"
-    if ($LASTEXITCODE) {
-        & $venv -I -m pip install --disable-pip-version-check 'pyocd==0.36.0' | Out-Host
-        if ($LASTEXITCODE) { throw 'Dependency installation failed. Check your connection and run again.' }
-    }
+    # Pip keeps an already satisfied environment usable offline. All transitive
+    # Windows x64 wheels selected on initial installation have pinned hashes.
+    $requirements = Join-Path $PSScriptRoot 'requirements-win-py312.txt'
+    & $venv -I -m pip --isolated install --disable-pip-version-check --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r $requirements --quiet | Out-Host
+    if ($LASTEXITCODE) { throw 'Could not install the verified Windows dependencies. Check your connection and run again.' }
     return $venv
 }
 
-function Start-G30 {
+function Start-G30([switch]$CheckOnly) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $venv = Initialize-Python
+    $preflight = Join-Path $PSScriptRoot 'preflight.py'
+    if ($CheckOnly) {
+        & $venv $preflight
+    } else {
+        & $venv $preflight --allow-recovery
+    }
+    if ($LASTEXITCODE) { throw "PC preflight stopped (code $LASTEXITCODE). See the specific check above." }
+    if ($CheckOnly) {
+        Write-Host 'PC check complete. Run normally when ready to connect the hardware.'
+        return
+    }
     Initialize-Probe
+    & $venv (Join-Path $PSScriptRoot 'inspect_g30.py') --probe-only
+    if ($LASTEXITCODE) { throw 'USB programmer check failed. Reconnect the programmed Pico normally and check its data cable.' }
     Write-Host "For new wiring, unplug Pico USB and remove controller power first. Follow the bench instructions in README.md, then reconnect USB and bench power."
     [void](Read-Host 'Press Enter when the exact board pinout is confirmed and the isolated controller is ready for inspection')
     & $venv (Join-Path $PSScriptRoot 'inspect_g30.py')
@@ -113,5 +133,5 @@ function Start-G30 {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    try { Start-G30 } catch { Write-Host $_ -ForegroundColor Red; exit 1 }
+    try { Start-G30 -CheckOnly:$CheckOnly } catch { Write-Host $_ -ForegroundColor Red; exit 1 }
 }
