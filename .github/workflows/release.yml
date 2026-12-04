@@ -1,0 +1,18 @@
+name: Publish Windows ZIP
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package and publish launcher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git archive --format=zip -o G30-Pico-Windows-x64.zip HEAD run.cmd setup.ps1 requirements-win-py312.txt preflight.py inspect_g30.py stm32_backend.py workflow.py README.md
+          unzip -t G30-Pico-Windows-x64.zip
+          gh release create "$GITHUB_REF_NAME" G30-Pico-Windows-x64.zip --verify-tag --title "G30 Pico $GITHUB_REF_NAME for Windows x64" --notes-file ".github/release-notes/$GITHUB_REF_NAME.md"
