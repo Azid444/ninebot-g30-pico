@@ -69,11 +69,11 @@ def identify(target):
     return uid.hex()
 
 
-def confirm_model():
+def confirm_model(ask):
     print('Check the Global retail G30 Gen 1 single-capacitor v1.0 PCB against the README photo, stock motor and 36 V pack, '
           'and the ST logo and STM32F103CBT6 marking on the ESC. '
           'Exclude rental, G2, special edition, clone and modified hardware.')
-    return input('If all match, enter the full MCU marking: ').strip().upper() == 'STM32F103CBT6'
+    return ask('If all match, enter the full MCU marking: ').strip().upper() == 'STM32F103CBT6'
 
 
 def legacy_motor(serial):
@@ -81,7 +81,8 @@ def legacy_motor(serial):
     return serial.isascii() and serial.isalnum() and len(serial) >= 8 and serial.startswith(('9', '6Z'))
 
 
-def run(target, directory):
+def run(target, directory, interaction=None):
+    ask = input if interaction is None else interaction.ask
     uid = identify(target)
     # These reads give an eligibility report before any prompts, even if the
     # operator has not yet identified the motor or exposed the MCU marking.
@@ -94,13 +95,18 @@ def run(target, directory):
     print('PCB revision and motor serial need a visual check. Neither scooter serial identifies the connected parts.')
     history = jobs(directory, uid)
     pending = [path for path, status in history if status == 'pending']
-    print('d = downgrade to 1.6.3, b = backup only, r = restore a previous session, Enter = exit')
-    action = input('Select: ').strip().lower()
+    if interaction is None:
+        print('d = downgrade to 1.6.3, b = backup only, r = restore a previous session, Enter = exit')
+        action = ask('Select: ').strip().lower()
+    else:
+        writable = boot_ok and not protected
+        action = interaction.choose(downgrade=writable and not pending,
+                                    restore=writable and bool(history))
     if action not in ('d', 'b', 'r'):
         return
     if action in ('d', 'r') and (not boot_ok or protected):
         raise ValueError('Controller is outside the writable profile. Inspect the detection report above.')
-    if not confirm_model():
+    if not confirm_model(ask):
         print('Hardware identification incomplete. Stopped.')
         return
     if pending and action == 'd':
@@ -111,13 +117,13 @@ def run(target, directory):
             raise ValueError('No matching write session saved for this controller.')
         for i, path in enumerate(choices, 1):
             print(f'{i}. {path.name} UTC')
-        index = 1 if len(choices) == 1 else int(input('Choose session number: '))
+        index = 1 if len(choices) == 1 else int(ask('Choose session number: '))
         if not 1 <= index <= len(choices):
             raise ValueError('Invalid session number.')
         folder = choices[index - 1]
         workflow.load_backup(folder, uid)
     if action == 'd':
-        if not legacy_motor(input('Motor serial from the original hub (see README): ')):
+        if not legacy_motor(ask('Motor serial from the original hub (see README): ')):
             raise ValueError('Motor outside the supported legacy retail 6Z / 9 families.')
         firmware = workflow.image(ROOT)
     # Freeze watchdog counters only during debug halts on this confirmed STM32.
@@ -142,7 +148,7 @@ def run(target, directory):
     backend.check_ready()
     word = 'RESTORE' if action == 'r' else 'FLASH'
     print(f'Controller {uid}; backup {folder}. Keep stable bench power throughout the write.')
-    if input(f'Type {word} to program the ESC application pages: ').strip() != word:
+    if ask(f'Type {word} to program the ESC application pages: ').strip() != word:
         print('Cancelled. Power down the isolated controller.')
         return
     if identify(target) != uid:
@@ -180,7 +186,7 @@ def pico_probe():
     return CMSISDAPProbe(links[0])
 
 
-def main(probe_only=False):
+def main(probe_only=False, interaction=None):
     from pyocd.core.session import Session
     from pyocd.probe.debug_probe import DebugProbe
     probe = pico_probe()
@@ -197,7 +203,7 @@ def main(probe_only=False):
                         raise IOError('Connected probe does not advertise SWD.')
                     print('Pico USB and CMSIS-DAP SWD capability verified. Controller connection is next.')
                 else:
-                    run(session.target, ROOT / 'backups')
+                    run(session.target, ROOT / 'backups', interaction)
         finally:
             os.chdir(previous_dir)
 

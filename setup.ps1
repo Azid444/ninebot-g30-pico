@@ -1,5 +1,5 @@
 # Windows PowerShell 5.1, Windows 11 x64
-param([switch]$CheckOnly)
+param([switch]$CheckOnly, [switch]$Gui, [switch]$ProbeSetupOnly)
 $ErrorActionPreference = 'Stop'
 $probeTag = 'debugprobe-v2.3.1'
 $probeHash = '6649ebba11df46cfa6cfa1faec9706bd21303893cf3f1e40067284bd4e3792d4'
@@ -133,5 +133,14 @@ function Start-G30([switch]$CheckOnly) {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    try { Start-G30 -CheckOnly:$CheckOnly } catch { Write-Host $_ -ForegroundColor Red; exit 1 }
+    try {
+        if ($ProbeSetupOnly) {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            Initialize-Probe
+        } elseif ($Gui) {
+            $venv = Initialize-Python
+            & $venv (Join-Path $PSScriptRoot 'gui.py')
+            if ($LASTEXITCODE) { throw "Interface stopped (code $LASTEXITCODE)." }
+        } else { Start-G30 -CheckOnly:$CheckOnly }
+    } catch { Write-Host $_ -ForegroundColor Red; exit 1 }
 }

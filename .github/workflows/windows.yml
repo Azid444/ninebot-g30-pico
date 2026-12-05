@@ -20,6 +20,9 @@ jobs:
       - name: Test PowerShell bootstrap and USB discovery
         shell: powershell
         run: .\test_setup.ps1
+      - name: Open the desktop interface
+        shell: powershell
+        run: .\.venv\Scripts\python.exe -c "import tkinter as tk; from gui import App; root = tk.Tk(); App(root); root.update(); root.destroy()"
       - name: Test installation and recovery
         shell: powershell
         run: |
